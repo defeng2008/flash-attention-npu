@@ -43,10 +43,13 @@ def pvMM2(p, value, dtype=torch.float32):
     return result
 
 
-def ref_flash_attention(query, key, value, scale, mask, data_type, softcap=0.0):
-    # ATK upcasts fp16/bf16 cases to fp32 before invoking the double-benchmark
-    # golden; compute that baseline in fp64 so it is a true higher-precision ref.
-    interm_dtype = torch.float64 if data_type in (torch.float32, torch.float64) else torch.float32
+def ref_flash_attention(query, key, value, scale, mask, data_type, softcap=0.0, quantize=True):
+    # 低精度标杆：P=exp 量化到用例 dtype 后与 V 做 fp32 累加（复现内核 Cast 口径）；
+    # fp32 标杆：P 不量化，全程 fp32；输出统一回落到 data_type。
+    if quantize and data_type in (torch.float32, torch.float64):
+        interm_dtype = torch.float64
+    else:
+        interm_dtype = torch.float32
     query = query.cpu().permute(1, 0, 2)
     key = key.cpu().permute(1, 2, 0)
     value = value.cpu().permute(1, 0, 2)
@@ -66,7 +69,8 @@ def ref_flash_attention(query, key, value, scale, mask, data_type, softcap=0.0):
                 mask[:query.shape[1], kv_start:kv_start + sub_key.shape[2]], float("-inf")
             )
         p_result, row_sum, dm, gm = softmax1(qk_result, kv_start == 0, gm, interm_dtype)
-        lo = pvMM2(p_result.to(data_type), sub_value, interm_dtype).to(interm_dtype)
+        p_for_mm = p_result.to(data_type) if quantize else p_result
+        lo = pvMM2(p_for_mm, sub_value, interm_dtype).to(interm_dtype)
         if kv_start == 0:
             gl, go = row_sum, lo
         else:
@@ -99,7 +103,7 @@ def flash_attn_with_kvcache(
     cache_seqlens=None, cache_batch_idx=None, cache_leftpad=None, block_table=None,
     softmax_scale=None, causal=False, window_size=(-1, -1), softcap=0.0,
     rotary_interleaved=True, alibi_slopes=None, num_splits=0, scheduler_metadata=None,
-    return_softmax_lse=False,
+    return_softmax_lse=False, quantize=True,
 ):
     if any(item is not None for item in (rotary_cos, rotary_sin, cache_leftpad, alibi_slopes, block_table)):
         raise NotImplementedError("The generated repository-style benchmark subset excludes these options")
@@ -118,5 +122,10 @@ def flash_attn_with_kvcache(
         output.append(ref_flash_attention(
             q[index], key, value, scale,
             _attention_mask(q.shape[1], length, causal, window_size), q.dtype, softcap,
+            quantize,
         )[0])
     return torch.stack(output)
+
+
+def flash_attn_with_kvcache_fp32(*args, **kwargs):
+    return flash_attn_with_kvcache(*args, quantize=False, **kwargs)

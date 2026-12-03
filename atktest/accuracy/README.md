@@ -1,12 +1,14 @@
 # BNSD 精度测试 (atktest/accuracy)
 
 针对 **BNSD (`(B, H, S, D)`) QKV 布局特性** 的 ATK 精度测试，支持**单标杆 (npu vs cpu)** 与
-**双标杆 (npu vs cpu, gpu)** 两种跑法。用例、插件、脚本、报告全部落在本目录内，
+**CPU 双标杆 (npu vs cpu fp16 + cpu fp32)** 两种跑法。用例、插件、脚本、报告全部落在本目录内，
 不依赖 `flash_attention_v2_v3_atk_delivery/`、不修改开源 ATK、不修改算子源码。
 
 - 接口范围：`flash_attn_func` (v2 / v3 / v4) + `flash_attn_with_kvcache` (v2 / v3)
 - 设备范围：910 / 950；v2 系仅 910，v4 无 kvcache 入口
-- GPU 标杆：Dao-AILab 官方实现（v2 用 `flash_attn`，v3/v4 用 `flash_attn_interface` / `flash_attn_3`）
+- CPU 双标杆：`cpu` 节点 `fp16`（低精度标杆）+ `cpu` 节点 `fp32`（高精度标杆），
+  `fp32` 置末且 `is_compare: false`，由 ATK 自动的 benchmark 任务产出 `cpu_benchmark`；
+  不再依赖 GPU 主机（插件中的 GPU 分支仍保留，仅节点表不再使用）
 - 精度标准：`cv_fused_double_benchmark`，阈值 `max_re_ratio=2.0` / `avg_re_ratio=1.2` /
   `root_mean_squared_ratio=1.2`（与
   [flash_attn_func_v3.yaml](../../flash_attention_v2_v3_atk_delivery/interfaces/flash_attn_func_v3/flash_attn_func_v3.yaml#L8-L13) 一致）；
@@ -18,7 +20,7 @@
 atktest/accuracy/
 ├── atk_accuracy_matrix.yaml            # key -> 模块 / api_type / 设备 / 用例源 / 插件目录
 ├── nodes_accuracy_single_bm.yaml       # 单标杆: npu + cpu
-├── nodes_accuracy_double_bm.yaml       # 双标杆: npu + cpu + gpu(远端，host 待替换)
+├── nodes_accuracy_double_bm.yaml       # CPU 双标杆: npu + cpu(fp16) + cpu(fp32, is_compare: false)
 ├── cases/
 │   ├── gen/<key>.yaml                  # 生成配置（含精度标准与 shape 网格）
 │   ├── gen/generate_<key>.py           # BNSD 交叉约束脚本
@@ -51,43 +53,47 @@ atktest/accuracy/
 
 - 覆盖 `flash_attn_func`（v2/v3/v4）与 `flash_attn_with_kvcache`（v2/v3）共 5 个入口，
   含 **GQA / MHA**、**causal / non-causal**、**fp16 / bf16** 三类正交组合。
-- **仅 forward**（`backward=false`）：不测反向与 dropout，`softmax_scale` 固定 `0.125`。
+- **仅 forward**（`backward=false`）：不测反向与 dropout；`softmax_scale` 除 `kvcache_v3`
+  同时覆盖 `default` 与 `0.125` 外，其余接口固定 `0.125`。
 - 所有用例都强制命中 **BNSD 转置视图** 路径（约束见 §3）；kvcache 另有「非 paged +
   无 append-KV + `capacity ≥ seqlen_q`」限制。
 
-5 个接口合计 80 条用例的因子分布：
+5 个接口在 910 上合计 1464 条用例的因子分布：
 
 | 维度 | 取值 | 分布 |
 |---|---|---|
-| dtype | fp16 / bf16 | 40 / 40 |
-| causal | true / false | 41 / 39 |
-| B（batch）| 1 / 2 | 40 / 40 |
-| S_q（q 序列长）| 2 / 8 / 64 | 33 / 29 / 18 |
-| S_kv | func: 2 / 8 / 64；kvcache: cache 容量 16 / 32 / 64 / 128 | func 9 / 19 / 20；kvcache 8 / 6 / 9 / 9 |
-| H_q（q 头数）| 2 / 4 / 8 | 34 / 26 / 20 |
-| H_kv（kv 头数）| 2 / 4 / 8 | 50 / 27 / 3 |
-| GQA / MHA | `H_kv < H_q` / `H_kv == H_q` | 27 / 53 |
-| D（head_dim）| 16 / 32 / 64 / 128 | 22 / 20 / 17 / 21 |
+| dtype | fp16 / bf16 | 732 / 732 |
+| causal | true / false | 744 / 720 |
+| B（batch）| 1 / 2 / 4 | 511 / 488 / 465 |
+| S_q（q 序列长）| 2 / 8 / 64 / 128 | 359 / 415 / 354 / 336 |
+| S_kv | func: 2 / 8 / 64；kvcache: cache 容量 16 / 32 / 64 / 128 / 256 | func 9 / 19 / 20；kvcache 160 / 145 / 342 / 484 / 285 |
+| H_q（q 头数）| 2 / 4 / 8 / 16 | 370 / 388 / 375 / 331 |
+| H_kv（kv 头数）| 2 / 4 / 8 / 16 | 648 / 479 / 254 / 83 |
+| GQA / MHA | `H_kv < H_q` / `H_kv == H_q` | 561 / 903 |
+| D（head_dim）| 8 / 16 / 32 / 64 / 128 / 256 | 207 / 255 / 263 / 252 / 266 / 221 |
 
 - `S_kv ≠ S_q` 的 cross-attention 组合被覆盖（如 `S_q=2 / S_kv=64`）；
   causal 用例额外约束 `S_q ≤ S_kv`。
-- GQA 覆盖 4:2、8:4、8:2 等分组比；MHA 覆盖 `H_q = H_kv`。
+- GQA 覆盖 4:2、8:4、16:8 等分组比；MHA 覆盖 `H_q = H_kv`。
 - 输入值域固定 `[-5, 5]`；`window_size=-1`、`softcap=0`、无 alibi，
   `deterministic` / `pack_gqa` / `return_attn_probs` 均取默认关闭值。
 - kvcache 的 `cache_seqlens` 同时覆盖定长（如 `[64,64]`）与变长（如 `[1,128]`）两类。
 
 ### 2.2 用例数量
 
-每个接口的 `cases/gen/<key>.yaml` 取 `dtype_numbers: 8`、`extra_numbers: 0`，
-即 **每种 dtype 8 条 × {fp16, bf16} = 16 条**；边界用例被关闭（生成时 `-en 0`）。
+`func_v2` / `func_v3` / `func_v4` / `kvcache_v2` 的 `cases/gen/<key>.yaml` 取
+`dtype_numbers: 8`、`extra_numbers: 0`，即 **每种 dtype 8 条 × {fp16, bf16} = 16 条**；
+`kvcache_v3` 按 [docs/kvcachev3.yaml](../../../docs/kvcachev3.yaml) 取 `dtype_numbers: 700`，
+即 **每种 dtype 700 条 × {fp16, bf16} = 1400 条**（head_dim 8~256、H ≤ 16、B ≤ 4、
+capacity ≤ 256、`softmax_scale` 覆盖 default/0.125）。边界用例均关闭（生成时 `-en 0`）。
 
 | 设备 | 参与接口 | 用例数 |
 |---|---|---|
-| 910 | func_v2 / func_v3 / func_v4 / kvcache_v2 / kvcache_v3 | 5 × 16 = **80** |
-| 950 | func_v3 / func_v4 / kvcache_v3 | 3 × 16 = **48** |
+| 910 | func_v2 / func_v3 / func_v4 / kvcache_v2 / kvcache_v3 | 4 × 16 + 1400 = **1464** |
+| 950 | func_v3 / func_v4 / kvcache_v3 | 2 × 16 + 1400 = **1432** |
 
 用例落盘链路：`cases/gen/<key>.yaml`（生成配置）→ `cases/source/<key>.json`
-（80 条自包含用例，由 `gen_cases.sh` 生成）→ `cases/<device>/<key>.json`
+（910 共 1464 条自包含用例，由 `gen_cases.sh` 生成）→ `cases/<device>/<key>.json`
 （`filter_cases.py` 按设备挑选并重排 `id`，可直接执行）。
 
 ## 3. BNSD 是怎么被测出来的
@@ -114,22 +120,28 @@ def _bnsd_view(tensor):
 npu 分支还带一行防御性断言 `assert not view.is_contiguous()`：若某条用例因 shape 退化
 没走到 BNSD 路径，会立刻暴露而不是「静默通过」。
 
-## 4. 单标杆 vs 双标杆
+## 4. 单标杆 vs CPU 双标杆
 
 两者用**同一份用例、同一个比较器**，差别只有节点表：
 
 | 模式 | 节点表 | atk 参数 | 比对次数 |
 |---|---|---|---|
 | `single` | `nodes_accuracy_single_bm.yaml` (npu + cpu) | `--bm_device cpu --single_process` | 1（npu vs cpu） |
-| `double` | `nodes_accuracy_double_bm.yaml` (npu + cpu + gpu) | `--bm_device cpu` | 2（npu vs cpu，npu vs gpu） |
+| `double` | `nodes_accuracy_double_bm.yaml` (npu + cpu fp16 + cpu fp32) | `--bm_device cpu --single_process` | 1（npu vs cpu fp16） |
 
-依据：ATK 的 `accuracy_calc` 会遍历**所有非主节点**逐一比对，节点表里有几个标杆就比几次。
-远端 GPU 节点必须多进程模式，因此 `double` 不能加 `--single_process`。
+CPU 双标杆的实现依据：
 
-> **运行双标杆前必须先把 [nodes_accuracy_double_bm.yaml](nodes_accuracy_double_bm.yaml) 里的
-> `host: 192.168.0.100` 换成真实 GPU 主机 IP**，并保证该主机的 `atk` 服务可达、装了对应版本的
-> Dao-AILab flash-attention。GPU 与 NPU 结果本来就可能不一致（不同 kernel / 不同累加顺序），
-> 双标杆的价值是把两边差异都量化出来。
+- `cpu` 节点 `name: fp16`：低精度标杆（P=exp 按用例 dtype 量化、fp32 累加、输出用例 dtype），
+  是唯一参与比对的远端节点；
+- `cpu` 节点 `name: fp32`：纯 fp32 标杆（P 不量化、过程 fp32、输出回落用例 dtype），
+  **必须放在节点表最后**，ATK 才会对它生成 benchmark 任务并归档为 `cpu_benchmark`；
+- 比较器 `cv_fused_double_benchmark` 用 `|cpu_benchmark(fp32) - cpu(fp16)|` 归一化候选误差，
+  因此 `cpu_fp32` 不需要、也不能再出现在比对列：给它 `is_compare: false`，
+  否则会多出一次「fp32 vs 自己」的比对，分母趋零导致候选被几百倍放大而误判失败；
+- CPU 双标杆全部本机执行，`double` 现在也可以加 `--single_process`，不再需要 GPU 主机。
+
+> 运行后报告里只有 `cpu_fp16` 一行比对结果，`cpu_fp32` 只作为 `cpu_benchmark` 参与分母，
+> 这是预期行为。
 
 ## 5. 快速开始
 
@@ -156,7 +168,7 @@ cd atktest/accuracy
 # 3) 全量单标杆（910 上 5 个接口）
 ./run_accuracy.sh --device 910 --mode single
 
-# 4) 双标杆（先改好 GPU host）
+# 4) CPU 双标杆（本机执行，无需 GPU）
 ./run_accuracy.sh --device 910 --interface func_v3 --mode double --limit 3
 
 # 5) 后续 950（v2 自动跳过）
@@ -204,7 +216,7 @@ dtype 基础容差"。yaml 里的三个 ratio（`max_re_ratio` / `avg_re_ratio` 
 | `atk: command not found` | 先 `conda activate ascend`，或用 `--atk` / `ATK_BIN` 指定 |
 | `ImportError: libhccl.so` 之类 | 先 `activate` 再 `source set_env.sh`，顺序不能反 |
 | 生成用例报 `not enough values to unpack` | 漏了 `-en 0`（边界用例不含完整 shape） |
-| 双标杆卡住 | GPU 主机不可达：核对 `nodes_accuracy_double_bm.yaml` 的 host/port，或退回 `--mode single` |
+| 双标杆报告只有 `cpu_fp16` 一行 / `cpu_fp32` 不在比对列 | 正常：`cpu_fp32` 只产出 `cpu_benchmark` 作为分母，`is_compare: false` 不参与比对 |
 | npu 分支断言失败（BNSD 未命中） | 该条用例 shape 退化（H/H_kv/S < 2）；检查对应生成器里 `HEADS` / `MIN_SEQLEN` 约束 |
 
 ## 8. 报告

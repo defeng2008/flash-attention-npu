@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BNSD 精度测试 runner：单标杆 (npu vs cpu) / 双标杆 (npu vs cpu vs gpu)。
+# BNSD 精度测试 runner：单标杆 (npu vs cpu) / CPU 双标杆 (npu vs cpu fp16 + cpu fp32)。
 #
 #   ./run_accuracy.sh --device 910 --mode single
 #   ./run_accuracy.sh --device 910 --interface func_v3 --mode single --limit 3
@@ -7,7 +7,7 @@
 #
 # 单/双标杆的唯一区别是节点表：
 #   single -> nodes_accuracy_single_bm.yaml (npu + cpu)，单进程可跑
-#   double -> nodes_accuracy_double_bm.yaml (npu + cpu + gpu)，gpu 是远端主机，必须多进程
+#   double -> nodes_accuracy_double_bm.yaml (npu + cpu fp16 + cpu fp32)，全部本机执行，单进程可跑
 set -uo pipefail
 
 ACCURACY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,7 +26,7 @@ usage() {
 用法: ./run_accuracy.sh --device {910|950} [选项]
 
   --device     必填，目标设备代际: 910 / 950
-  --mode       single（单标杆 npu vs cpu，默认）/ double（双标杆 npu vs cpu vs gpu）
+  --mode       single（单标杆 npu vs cpu，默认）/ double（CPU 双标杆 npu vs cpu fp16 + cpu fp32）
   --card       物理卡号，默认 0
   --interface  接口 key，逗号分隔；缺省为该设备支持的全部接口
   --limit      每个接口只跑前 N 条用例，用于冒烟
@@ -59,8 +59,8 @@ case "${MODE}" in
     ;;
   double)
     NODES_BASE="${ACCURACY_DIR}/nodes_accuracy_double_bm.yaml"
-    # 远端 GPU 标杆节点无法在单进程模式下调度。
-    SINGLE_PROCESS=()
+    # CPU 双标杆（npu + cpu fp16 + cpu fp32）全部本机执行，不再依赖远端 GPU。
+    SINGLE_PROCESS=("--single_process")
     ;;
   *) echo "--mode 只能是 single 或 double" >&2; usage; exit 2 ;;
 esac
@@ -169,8 +169,12 @@ for key in "${INTERFACES[@]}"; do
 
   RUN_DIR="${ACCURACY_DIR}/reports/${DEVICE}/${key}/${MODE}"
   mkdir -p "${RUN_DIR}" "${PLUGIN_DIR}/atk_output"
-  marker="$(mktemp)"
-  touch "${marker}"
+  # atk_output 在共享盘上，其 mtime 与本机时钟存在数小时偏差，不能用 -newer 判定
+  # 本次新增目录；改为记录运行前的目录集合，运行后取差集归档。
+  declare -A existing_runs=()
+  while IFS= read -r run_name; do
+    existing_runs["${run_name}"]=1
+  done < <(ls -1 "${PLUGIN_DIR}/atk_output" 2>/dev/null)
 
   cmd=(
     "${ATK}" task
@@ -192,11 +196,13 @@ for key in "${INTERFACES[@]}"; do
   [ "${rc}" -ne 0 ] && overall="${rc}"
 
   run_archived=""
-  while IFS= read -r run_dir; do
-    mv "${run_dir}" "${RUN_DIR}/"
-    run_archived="${RUN_DIR}/$(basename "${run_dir}")"
-  done < <(find "${PLUGIN_DIR}/atk_output" -mindepth 1 -maxdepth 1 -type d -newer "${marker}" -print 2>/dev/null)
-  rm -f "${marker}"
+  while IFS= read -r run_name; do
+    if [ -n "${existing_runs[${run_name}]:-}" ]; then
+      continue
+    fi
+    mv "${PLUGIN_DIR}/atk_output/${run_name}" "${RUN_DIR}/"
+    run_archived="${RUN_DIR}/${run_name}"
+  done < <(ls -1 "${PLUGIN_DIR}/atk_output" 2>/dev/null)
 
   fail_lines=0
   if [ -n "${run_archived}" ] && [ -f "${run_archived}/log/atk.log" ]; then

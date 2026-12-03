@@ -20,6 +20,11 @@ from atk.tasks.api_execute.base_api import BaseApi
 from benchmark_flash_attn_with_kvcache_v2 import (
     flash_attn_with_kvcache as cpu_flash_attn_with_kvcache,
 )
+from benchmark_flash_attn_with_kvcache_v2 import (
+    flash_attn_with_kvcache_fp32 as cpu_flash_attn_with_kvcache_fp32,
+)
+
+FP32_NODE_NAME = "fp32"
 
 
 def _bnsd_view(tensor):
@@ -31,6 +36,15 @@ def _bnsd_view(tensor):
 
 @register("flash_attn_with_kvcache_v2_bnsd_accuracy")
 class FlashAttnWithKvCacheV2BnsdApi(BaseApi):
+    def _case_dtype(self):
+        """CPU 双标杆输出回落到用例 dtype（比较器要求主/远端 dtype 一致）。"""
+        inputs = getattr(getattr(self.task_result, "case_config", None), "inputs", None) or []
+        for entry in inputs:
+            if not isinstance(entry, list) and getattr(entry, "name", None) == "q":
+                name = str(getattr(entry, "dtype", "")).lower()
+                return {"fp16": torch.float16, "bf16": torch.bfloat16}.get(name, torch.bfloat16)
+        return torch.bfloat16
+
     def init_by_input_data(self, input_data):
         """ATK 在 to_device 之后、内存采样之前回调：NPU 上只做一次 BNSD 布局转换。
 
@@ -44,7 +58,13 @@ class FlashAttnWithKvCacheV2BnsdApi(BaseApi):
     def __call__(self, input_data, with_output=False):
         kwargs = dict(input_data.kwargs)
         if self.device == "cpu":
-            return cpu_flash_attn_with_kvcache(**kwargs)
+            # fp16 节点=低精度标杆；fp32 节点=纯 fp32 标杆（仅作 cpu_benchmark）。
+            fn = (
+                cpu_flash_attn_with_kvcache_fp32
+                if getattr(self, "name", "") == FP32_NODE_NAME
+                else cpu_flash_attn_with_kvcache
+            )
+            return fn(**kwargs).to(self._case_dtype())
         if self.device == "gpu":
             # TriDao official FA2 benchmark; imported lazily because the
             # flash_attn CUDA extension is only importable on GPU hosts.

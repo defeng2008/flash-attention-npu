@@ -3,8 +3,12 @@ api: pytorch
 api_type: flash_attn_with_kvcache_v3_bnsd_accuracy
 version: v2.1
 generate: flash_attn_with_kvcache_v3_bnsd_constraints
-dtype_numbers: 8
-# 8 per dtype * {fp16, bf16} = 16 cases; only non-paged, append-free cases are kept.
+dtype_numbers: 700
+# 700 per dtype * {fp16, bf16} = 1400 cases; only non-paged, append-free cases are kept.
+# Value space generalised per flash-attention-npu README.zh.md: headdim 1..256 (8/256 added),
+# nheads up to 16, batch up to 4, seqlen_q/cache capacity up to 128/256, GQA ratios
+# enforced by the constraint plugin (nheads % nheads_k == 0), softmax_scale covers
+# both the API default (1/sqrt(headdim)) and an explicit 0.125.
 extra_numbers: 0
 outputs: 1
 standard:
@@ -25,10 +29,10 @@ inputs:
       dim_numbers:
         values: [4]
       dim_values:
-        - values: [1, 2]
-        - values: [2, 8, 64]
-        - values: [2, 4, 8]
-        - values: [16, 32, 64, 128]
+        - values: [1, 2, 4]
+        - values: [2, 8, 64, 128]
+        - values: [2, 4, 8, 16]
+        - values: [8, 16, 32, 64, 128, 256]
       max_length: 8388608
     ranges:
       valid:
@@ -42,10 +46,10 @@ inputs:
       dim_numbers:
         values: [4]
       dim_values:
-        - values: [1, 2]
-        - values: [16, 32, 64, 128]
-        - values: [2, 4, 8]
-        - values: [16, 32, 64, 128]
+        - values: [1, 2, 4]
+        - values: [16, 32, 64, 128, 256]
+        - values: [2, 4, 8, 16]
+        - values: [8, 16, 32, 64, 128, 256]
       max_length: 16777216
     ranges:
       valid:
@@ -59,10 +63,10 @@ inputs:
       dim_numbers:
         values: [4]
       dim_values:
-        - values: [1, 2]
-        - values: [16, 32, 64, 128]
-        - values: [2, 4, 8]
-        - values: [16, 32, 64, 128]
+        - values: [1, 2, 4]
+        - values: [16, 32, 64, 128, 256]
+        - values: [2, 4, 8, 16]
+        - values: [8, 16, 32, 64, 128, 256]
       max_length: 16777216
     ranges:
       valid:
@@ -280,7 +284,7 @@ inputs:
       values: [float]
     ranges:
       valid:
-        values: [0.125]
+        values: [default, 0.125]
   - name: causal
     type: attr
     required: false
