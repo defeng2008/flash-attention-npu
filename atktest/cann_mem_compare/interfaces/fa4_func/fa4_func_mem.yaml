@@ -1,0 +1,161 @@
+# fa4_func_mem.yaml —— flash_attn_npu_4.flash_attn_func 显存对比用例
+# 候选：flash-attn-npu v4（BNSD 存储）；标杆：torch_npu.npu_fused_infer_attention_score（BNSD）。
+# 判据：同 shape 下候选峰值显存 / 标杆 <= 1.05（mem: 1.05）。
+# 单条用例的输入+输出总量控制在 500MB~700MB（目标 600MB），由 generate 钩子按总量反推 batch。
+#
+# 形状取值说明：候选内核每次调用有约 50MB 的固定 workspace，若用例过小
+# （例如 S=128/H=2），固定开销会主导峰值，ratio 失真。这里取 S∈[1024,2048]、
+# H∈[8,16]、D=128，batch 再按 500MB~700MB 总量反推。
+name: flash_attn_npu_4.flash_attn_func
+api: pytorch
+api_type: fa4_func_bnsd_mem
+version: v2.1
+generate: fa4_func_bnsd_mem_constraints
+dtype_numbers: 8
+# 8 per dtype * {fp16, bf16} = 16 cases。
+extra_numbers: 0
+outputs: 1
+standard:
+  acc:
+    cv_fused_double_benchmark:
+      max_re_ratio: 2.0
+      avg_re_ratio: 1.2
+      root_mean_squared_ratio: 1.2
+  perf: not_key
+  mem: 1.05
+shape_distributions: [[0, 1.0]]
+inputs:
+  - name: q
+    type: tensor
+    required: true
+    dtypes:
+      values: [fp16, bf16]
+    shapes:
+      dim_numbers:
+        values: [4]
+      dim_values:
+        - values: [1, 2]
+        - values: [1024, 2048]
+        - values: [8, 16]
+        - values: [128]
+      max_length: 8388608
+    ranges:
+      valid:
+        values: [[-5.0, 5.0]]
+  - name: k
+    type: tensor
+    required: true
+    dtypes:
+      values: [fp16, bf16]
+    shapes:
+      dim_numbers:
+        values: [4]
+      dim_values:
+        - values: [1, 2]
+        - values: [1024, 2048]
+        - values: [8, 16]
+        - values: [128]
+      max_length: 8388608
+    ranges:
+      valid:
+        values: [[-5.0, 5.0]]
+  - name: v
+    type: tensor
+    required: true
+    dtypes:
+      values: [fp16, bf16]
+    shapes:
+      dim_numbers:
+        values: [4]
+      dim_values:
+        - values: [1, 2]
+        - values: [1024, 2048]
+        - values: [8, 16]
+        - values: [128]
+      max_length: 8388608
+    ranges:
+      valid:
+        values: [[-5.0, 5.0]]
+  - name: softmax_scale
+    type: attr
+    required: false
+    dtypes:
+      values: [float]
+    ranges:
+      valid:
+        values: [0.08838834764831845]
+  - name: causal
+    type: attr
+    required: false
+    dtypes:
+      values: [bool]
+    ranges:
+      valid:
+        values: [false, true]
+  - name: qv
+    type: tensor
+    required: false
+    dtypes:
+      values: [fp16, bf16]
+    shapes:
+      dim_numbers:
+        values: [4]
+      dim_values:
+        - values: [1, 2]
+        - values: [1024, 2048]
+        - values: [8, 16]
+        - values: [128]
+      max_length: 8388608
+    ranges:
+      valid:
+        values: [default]
+  - name: window_size
+    type: attr_tuple
+    required: false
+    tuple_numbers:
+      values: [2]
+    dtypes:
+      values: [int]
+    ranges:
+      valid:
+        values: [-1]
+  - name: softcap
+    type: attr
+    required: false
+    dtypes:
+      values: [float]
+    ranges:
+      valid:
+        values: [0.0]
+  - name: num_splits
+    type: attr
+    required: false
+    dtypes:
+      values: [int]
+    ranges:
+      valid:
+        values: [1]
+  - name: pack_gqa
+    type: attr
+    required: false
+    dtypes:
+      values: [bool]
+    ranges:
+      valid:
+        values: [false]
+  - name: deterministic
+    type: attr
+    required: false
+    dtypes:
+      values: [bool]
+    ranges:
+      valid:
+        values: [false]
+  - name: return_lse
+    type: attr
+    required: false
+    dtypes:
+      values: [bool]
+    ranges:
+      valid:
+        values: [false]
