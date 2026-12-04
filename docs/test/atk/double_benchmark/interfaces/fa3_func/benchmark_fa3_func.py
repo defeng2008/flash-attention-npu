@@ -63,7 +63,7 @@ def _core(q, k, v, qv, scale, causal, window_size, length, quantize=True):
         value = value[..., :length, :]
     mask = _mask(scores.shape[-2], scores.shape[-1], causal, window_size)
     if mask is not None:
-        scores = scores + mask.to(scores.dtype) * -1e4
+        scores = scores.masked_fill(mask, float("-inf"))
     # 内核 flash-attention 口径：P = exp(s - max) 先量化到输入精度（内核 Cast 到 PType，
     # 设备默认 RNE，已实测），再与 V 做 fp32 累加；行和 l 取 fp32 的 exp 之和
     # （内核 CalcLocalRowSum 用的是 fp32 ls），最后除以 l。低精度标杆必须复现整条链路：
