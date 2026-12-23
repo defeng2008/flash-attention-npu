@@ -72,20 +72,21 @@ def _core(q, k, v, qv, scale, causal, window_size, length, quantize=True):
         value = value[..., :length, :]
     mask = _mask(scores.shape[-2], scores.shape[-1], causal, window_size)
     if not quantize:
-        # fp32 标杆：mask 用有限哨兵即可（exp 后为 0），全局 max 归一化。
+        # fp32 标杆：mask 复刻内核实为覆写有限哨兵 -3e38（不是加法：加法下 -inf 仍为 -inf），
+        # 全局 max 归一化。
         if mask is not None:
-            scores = scores + mask.to(scores.dtype) * -1e4
+            scores = scores.masked_fill(mask, MASK_SENTINEL)
         e = torch.exp(scores - scores.max(dim=-1, keepdim=True).values)
         length_sum = e.sum(dim=-1, keepdim=True)
         if value.shape[0] != e.shape[0] and e.shape[0] % value.shape[0] == 0:
             value = value.repeat_interleave(e.shape[0] // value.shape[0], dim=0)
         return (e @ value / length_sum).transpose(0, 1)
 
-    # 低精度标杆：逐 512 列 KV 块的 online softmax。内核掩码是 -3e38（不是 -inf）：
+    # 低精度标杆：逐 512 列 KV 块的 online softmax。内核掩码是覆写 -3e38（不是 -inf，也不是加法）：
     # 整块被掩码时 hm=gm、dm=1、exp(-3e38-gm)=0，等价于跳过；首块被掩码产生的临时
     # 非零 P 会被下一块的 dm=0 抹掉，这里逐字复现同一口径。
     if mask is not None:
-        scores = scores + mask.to(scores.dtype) * MASK_SENTINEL
+        scores = scores.masked_fill(mask, MASK_SENTINEL)
     if value.shape[0] != scores.shape[0] and scores.shape[0] % value.shape[0] == 0:
         value = value.repeat_interleave(scores.shape[0] // value.shape[0], dim=0)
     num_heads, q_len, kv_len = scores.shape
